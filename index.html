@@ -141,7 +141,12 @@ const FIELDS = [
 ];
 const INKS = ["#1d4ed8","#c0262d","#15803d","#7c3aed","#b45309","#0e7490","#be185d","#334155","#4d7c0f","#9333ea"];
 const qs = new URLSearchParams(location.search);
-const BROKERS = qs.get("broker") ? [qs.get("broker")] : ["wss://broker.hivemq.com:8884/mqtt", "wss://broker.emqx.io:8084/mqtt"];
+// shiftr.io runs on port 443, so it also works on work/school networks that block other ports
+const BROKERS = qs.get("broker") ? [{ url:qs.get("broker") }] : [
+  { url:"wss://public.cloud.shiftr.io", username:"public", password:"public" },
+  { url:"wss://broker.hivemq.com:8884/mqtt" },
+  { url:"wss://broker.emqx.io:8084/mqtt" },
+];
 const NS = "miimmi-he/v2/";
 
 // ================= helpers =================
@@ -171,7 +176,8 @@ function setStatus() {
 
 // ================= networking =================
 function connect(onReady) {
-  client = mqtt.connect(BROKERS[brokerIdx], { clientId:"mim_" + rnd(10), clean:true, connectTimeout:8000, reconnectPeriod:2000 });
+  const B = BROKERS[brokerIdx];
+  client = mqtt.connect(B.url, { username:B.username, password:B.password, clientId:"mim_" + rnd(10), clean:true, connectTimeout:8000, reconnectPeriod:2000 });
   client.on("connect", () => {
     connected = true; setStatus();
     client.subscribe(NS + room + "/state", { qos:1 });
