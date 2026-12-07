@@ -120,6 +120,7 @@
   .status { text-align:center; font-size:.8rem; color:#e9d6b4; margin-top:22px; font-family:system-ui, sans-serif; }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#999; margin-inline-end:5px; }
   .dot.on { background:var(--ok); }
+  .exit { margin-top:28px; font-size:.95rem; padding:10px; background:rgba(255,248,231,.15); color:#f5e6cc; box-shadow:none; border:1px solid rgba(255,248,231,.35); }
   .toast { color:#c9ffd9; text-align:center; height:18px; font-size:.9rem; margin-top:6px; }
   .progress { display:flex; gap:7px; justify-content:center; margin:2px 0 6px; }
   .progress span { width:30px; height:6px; border-radius:3px; background:rgba(255,255,255,.25); }
@@ -142,10 +143,10 @@ const FIELDS = [
 const INKS = ["#1d4ed8","#c0262d","#15803d","#7c3aed","#b45309","#0e7490","#be185d","#334155","#4d7c0f","#9333ea"];
 const qs = new URLSearchParams(location.search);
 // shiftr.io runs on port 443, so it also works on work/school networks that block other ports
-const BROKERS = qs.get("broker") ? [{ url:qs.get("broker") }] : [
-  { url:"wss://public.cloud.shiftr.io", username:"public", password:"public" },
-  { url:"wss://broker.hivemq.com:8884/mqtt" },
-  { url:"wss://broker.emqx.io:8084/mqtt" },
+const BROKERS = qs.get("broker") ? [{ id:"t", url:qs.get("broker") }] : [
+  { id:"s", url:"wss://public.cloud.shiftr.io", username:"public", password:"public" },
+  { id:"h", url:"wss://broker.hivemq.com:8884/mqtt" },
+  { id:"e", url:"wss://broker.emqx.io:8084/mqtt" },
 ];
 const NS = "miimmi-he/v2/";
 
@@ -156,10 +157,13 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const rnd = (n, abc="ABCDEFGHJKLMNPQRSTUVWXYZ23456789") => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join("");
 const ls = { get:k=>{ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
              set:(k,v)=>{ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
-const myId = ls.get("mim_id") || (() => { const v = rnd(12); ls.set("mim_id", v); return v; })();
+const ss = { get:k=>{ try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
+             set:(k,v)=>{ try { sessionStorage.setItem(k, JSON.stringify(v)); } catch {} },
+             del:k=>{ try { sessionStorage.removeItem(k); } catch {} } };
+const myId = ss.get("mim_id") || (() => { const v = rnd(12); ss.set("mim_id", v); return v; })();
 let myName = ls.get("mim_name") || "";
 const baseUrl = () => location.href.split("#")[0];
-const roomLink = () => `${baseUrl()}#r=${room}&b=${brokerIdx}`;
+const roomLink = () => `${baseUrl()}#r=${room}&b=${BROKERS[brokerIdx].id}`;
 const ink = c => INKS[(c ?? 0) % INKS.length];
 const progress = n => `<div class="progress">${FIELDS.map((_,i)=>`<span class="${i<n?"on":""}"></span>`).join("")}</div>`;
 const foldStrip = (w, extra="") => `<div class="fold ${extra}"><span class="who" style="color:${ink(w.c)}">✍️ ${esc(w.by)}</span><span class="lock">מקופל 🔒</span></div>`;
@@ -194,6 +198,17 @@ function connect(onReady) {
   });
 }
 const send = m => client && client.publish(NS + room + "/in", JSON.stringify(m), { qos:1 });
+function goHome() { try { client && client.end(); } catch {} ss.del("mim_host_" + room); location.href = baseUrl(); }
+function leaveRoom() {
+  if (host) {
+    if (!confirm("לסגור את החדר לכולם?")) return;
+    client.publish(NS + room + "/state", JSON.stringify({ phase:"closed", players:[], answered:[], hostId:myId }), { qos:1, retain:true }, goHome);
+    setTimeout(goHome, 1500);
+  } else {
+    if (pub && pub.phase !== "lobby" && pub.phase !== "closed" && !confirm("לצאת מהמשחק? במקום מה שהיית כותב ייכתב ???")) return;
+    send({ t:"leave", id:myId }); setTimeout(goHome, 600);
+  }
+}
 
 // ================= host logic =================
 function publishState() {
@@ -201,7 +216,7 @@ function publishState() {
               hostId:myId, revealed:host.revealed, ts:Date.now() };
   if (host.phase === "play")   s.writers = host.papers.map(p => p.map(x => ({ by:x.by, c:x.c })));
   if (host.phase === "reveal") s.papers  = host.papers;
-  ls.set("mim_host_" + room, host);
+  ss.set("mim_host_" + room, host);
   client.publish(NS + room + "/state", JSON.stringify(s), { qos:1, retain:true });
 }
 function onHostMsg(m) {
@@ -211,6 +226,11 @@ function onHostMsg(m) {
     if (p) p.name = name;
     else if (host.phase === "lobby" && !host.kicked.includes(m.id) && host.players.length < 12)
       host.players.push({ id:m.id, name, c:host.nextColor++ });
+    publishState();
+  } else if (m.t === "leave" && typeof m.id === "string") {
+    if (host.phase === "lobby") host.players = host.players.filter(p => p.id !== m.id);
+    else { const p = host.players.find(p => p.id === m.id); if (p) p.left = true;
+           if (host.phase === "play") { fillLeft(); return advanceIfDone(); } }
     publishState();
   } else if (m.t === "ans" && host.phase === "play" && m.round === host.round && typeof m.text === "string") {
     const i = host.players.findIndex(p => p.id === m.id);
@@ -224,10 +244,12 @@ function put(i, text) {
   host.papers[(i + host.round) % N][host.round] = { text, by:p.name, c:p.c };
   host.answered[p.id] = true;
 }
+function fillLeft() { host.players.forEach((p, i) => { if (p.left && !host.answered[p.id]) put(i, "???"); }); }
 function advanceIfDone() {
-  if (Object.keys(host.answered).length >= host.players.length) {
+  while (host.phase === "play" && Object.keys(host.answered).length >= host.players.length) {
     host.round++; host.answered = {};
     if (host.round >= FIELDS.length) { host.phase = "reveal"; host.revealed = 0; }
+    else fillLeft();
   }
   publishState();
 }
@@ -235,7 +257,7 @@ function hostStart() { Object.assign(host, { phase:"play", round:0, answered:{},
 function hostSkip()  { host.players.forEach((p, i) => { if (!host.answered[p.id]) put(i, "???"); }); advanceIfDone(); }
 function hostKick(id){ host.players = host.players.filter(p => p.id !== id); host.kicked.push(id); publishState(); }
 function hostNext()  { host.revealed = Math.min(host.revealed + 1, host.papers.length); publishState(); }
-function hostAgain() { Object.assign(host, { phase:"lobby", round:0, answered:{}, papers:[], revealed:0 }); publishState(); }
+function hostAgain() { host.players = host.players.filter(p => !p.left); Object.assign(host, { phase:"lobby", round:0, answered:{}, papers:[], revealed:0 }); publishState(); }
 
 // ================= screens =================
 function nameNote(title, btn, onGo) {
@@ -263,7 +285,7 @@ function home() {
 function tryBroker(i) {
   brokerIdx = i; loading("פותח חדר..."); setStatus();
   let done = false;
-  connect(() => { done = true; history.replaceState(null, "", "#r=" + room + "&b=" + brokerIdx); });
+  connect(() => { done = true; history.replaceState(null, "", "#r=" + room + "&b=" + BROKERS[brokerIdx].id); });
   setTimeout(() => {
     if (done) return;
     client.end(true);
@@ -273,19 +295,26 @@ function tryBroker(i) {
 }
 
 function loading(t) { app.innerHTML = `<h1>${esc(t)}</h1><p class="center light" style="font-size:2rem"><span class="pen">✏️</span></p>`; }
-function msg(title, body, retry) {
+function msg(title, body, retry, homeBtn) {
   app.innerHTML = `<h1>${title}</h1><div class="note"><p style="line-height:34px;margin:0">${body}</p></div>
-    ${retry ? `<button class="primary" onclick="location.reload()">נסה שוב</button>` : ""}`;
+    ${retry ? `<button class="primary" onclick="location.reload()">נסה שוב</button>` : ""}
+    <button class="ghost" id="homeBtn">${homeBtn ? "חזרה למסך הראשי" : "יציאה"}</button>`;
+  $("homeBtn").onclick = goHome;
 }
 
 function render() {
   if (!pub) return;
-  const me = pub.players.find(p => p.id === myId);
+  if (pub.phase === "closed") return msg("החדר נסגר 🚪", "מנהל החדר סגר את החדר.", false, true);
+  const me = pub.players.find(p => p.id === myId && !p.left);
   const writing = pub.phase === "play" && me && !pub.answered.includes(myId);
-  const key = [pub.phase, pub.round, !!me, writing, pub.revealed].join("|");
-  if (writing && key === lastKey) return;       // don't wipe what's being typed
+  const joining = !me && pub.phase === "lobby";
+  const key = [pub.phase, pub.round, !!me, writing, joining, pub.revealed].join("|");
+  if ((writing || joining) && key === lastKey) return;   // don't wipe what's being typed
   lastKey = key;
-
+  renderScreen(me, writing);
+  if (me || host) app.insertAdjacentHTML("beforeend", `<button class="ghost exit" id="exit">${host ? "סגור את החדר ✕" : "יציאה מהחדר ↩"}</button>`), $("exit").onclick = leaveRoom;
+}
+function renderScreen(me, writing) {
   if (!me && pub.phase === "lobby") return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { send({ t:"join", id:myId, name:n }); loading("מצטרף..."); });
   if (!me) return msg("המשחק כבר התחיל ⏳", "חכה לסבב הבא – ברגע שמנהל החדר יפתח סבב חדש, תוכל להצטרף.");
   if (pub.phase === "lobby")  return lobby();
@@ -353,7 +382,7 @@ function waiting() {
     ${progress(pub.round + 1)}
     <div class="note">
       <div class="q">מחכים ל...</div>
-      <div class="waitlist">${pub.players.map(p => `<div class="${pub.answered.includes(p.id) ? "done" : ""}" style="color:${pub.answered.includes(p.id) ? "" : ink(p.c)}">${pub.answered.includes(p.id) ? "✓" : "✏️"} ${esc(p.name)}</div>`).join("")}</div>
+      <div class="waitlist">${pub.players.filter(p => !p.left).map(p => `<div class="${pub.answered.includes(p.id) ? "done" : ""}" style="color:${pub.answered.includes(p.id) ? "" : ink(p.c)}">${pub.answered.includes(p.id) ? "✓" : "✏️"} ${esc(p.name)}</div>`).join("")}</div>
     </div>
     ${isHost ? `<button class="ghost" id="skip">אל תחכה להם – המשך ⏭</button>` : ""}`;
   if (isHost) $("skip").onclick = () => { if (confirm("להמשיך בלי מי שלא כתב? במקומו ייכתב ???")) hostSkip(); };
@@ -405,8 +434,8 @@ function reveal() {
   const r = (p.get("r") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
   if (!r) return home();
   if (typeof mqtt === "undefined") return msg("אופס 😕", "לא הצלחתי לטעון את המשחק.", true);
-  room = r; brokerIdx = Math.min(+p.get("b") || 0, BROKERS.length - 1);
-  host = ls.get("mim_host_" + room);              // returning host after refresh
+  room = r; brokerIdx = Math.max(0, BROKERS.findIndex(x => x.id === p.get("b")));
+  host = ss.get("mim_host_" + room);              // returning host after refresh
   if (host && host.phase === "reveal") animatedReveal = host.revealed;
   loading("מתחבר לחדר..."); setStatus();
   connect();
