@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>מי, עם מי, איפה ומה עשו</title>
+<meta name="theme-color" content="#7a5536">
+<meta property="og:title" content="מי, עם מי, איפה ומה עשו? 📝">
+<meta property="og:description" content="הוזמנת לחדר משחק – תפוס עט ובוא!">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Amatic+SC:wght@700&family=Playpen+Sans+Hebrew:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --paper:#fffef4; --rule:#bcd4ec; --margin:#f2a3a3; --ink:#1f2a44;
+    --accent:#e4572e; --ok:#25d366; --hand:"Playpen Sans Hebrew", "Segoe Print", cursive;
+    --title:"Amatic SC", "Playpen Sans Hebrew", cursive;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; min-height:100%; }
+  body {
+    color:var(--ink); font-family:var(--hand);
+    background-color:#8a5f3c;
+    background-image:
+      radial-gradient(ellipse at 50% 0%, rgba(255,230,190,.35), transparent 60%),
+      radial-gradient(ellipse at 50% 120%, rgba(0,0,0,.45), transparent 60%),
+      repeating-linear-gradient(92deg, rgba(255,255,255,.035) 0 3px, transparent 3px 11px, rgba(0,0,0,.04) 11px 13px, transparent 13px 27px);
+    background-attachment:fixed;
+    display:flex; justify-content:center;
+  }
+  .wrap { width:100%; max-width:460px; padding:18px 16px 48px; }
+  h1 { font-family:var(--title); font-size:2.7rem; line-height:1; text-align:center; color:#fff8e7;
+       margin:6px 0 4px; text-shadow:0 2px 0 rgba(0,0,0,.25), 0 6px 18px rgba(0,0,0,.35); }
+  .sub { text-align:center; color:#f5e6cc; margin:0 0 18px; font-size:.98rem; }
+
+  /* ---------- note paper ---------- */
+  .note {
+    position:relative; background-color:var(--paper);
+    background-image:
+      linear-gradient(270deg, transparent 34px, var(--margin) 34px, var(--margin) 36px, transparent 36px),
+      repeating-linear-gradient(180deg, transparent 0 33px, var(--rule) 33px 34px);
+    border-radius:3px; margin:26px 4px 18px; padding:26px 52px 22px 18px;
+    box-shadow:0 1px 1px rgba(0,0,0,.15), 0 10px 22px rgba(0,0,0,.35);
+    transform:rotate(-.8deg);
+  }
+  .note.tilt-r { transform:rotate(.9deg); }
+  .note::before { /* tape */
+    content:""; position:absolute; top:-14px; left:50%; width:110px; height:30px; margin-left:-55px;
+    background:rgba(255,240,170,.75); box-shadow:0 1px 3px rgba(0,0,0,.18);
+    transform:rotate(-3deg); border-left:2px dashed rgba(255,255,255,.5); border-right:2px dashed rgba(255,255,255,.5);
+  }
+  .note.flush { padding:0; overflow:visible; }
+  .note.flush .inner { padding:24px 52px 18px 18px; }
+  .num { position:absolute; top:6px; left:10px; font-size:.8rem; color:#b7a98a; }
+
+  label, .q { display:block; font-weight:600; font-size:1.5rem; margin:0 0 4px; line-height:34px; }
+  .hint { color:#8a8471; font-size:.88rem; margin:0 0 6px; line-height:22px; }
+  input {
+    width:100%; font:inherit; font-size:1.35rem; padding:4px 2px; line-height:33px;
+    border:none; border-bottom:2px solid #9bb6d6; background:transparent; color:var(--ink);
+  }
+  input:focus { outline:none; border-bottom-color:var(--accent); }
+  input::placeholder { color:#c4bca6; }
+
+  /* ---------- folds ---------- */
+  .fold {
+    position:relative; height:54px; display:flex; align-items:center; justify-content:space-between;
+    padding:0 52px 0 16px;
+    background:linear-gradient(180deg, #f7f1dc 0%, #ece3c6 55%, #d9cea9 100%);
+    border-bottom:1px solid rgba(0,0,0,.14);
+    box-shadow:inset 0 -7px 9px -7px rgba(0,0,0,.35), 0 3px 5px -3px rgba(0,0,0,.35);
+    font-size:1.1rem;
+  }
+  .fold::after { content:""; position:absolute; left:0; right:0; top:0; height:1px; background:rgba(255,255,255,.7); }
+  .fold .who { font-weight:600; }
+  .fold .lock { font-size:.78rem; color:#a2946c; }
+  .fold:first-child { border-radius:3px 3px 0 0; }
+
+  /* ---------- reveal sections ---------- */
+  .sec { position:relative; perspective:900px; min-height:64px; }
+  .sec .txt { padding:10px 52px 8px 16px; font-size:1.45rem; line-height:34px; min-height:64px; }
+  .sec .lbl { display:block; font-size:.74rem; color:#a8a08a; line-height:16px; }
+  .sec .by  { font-size:.8rem; color:#a8a08a; }
+  .sec .cover { position:absolute; inset:0; z-index:2; transform-origin:top center;
+                transition:transform .9s cubic-bezier(.3,.7,.25,1), opacity .9s ease-in; backface-visibility:hidden; }
+  .sec.open .cover { transform:rotateX(-115deg); opacity:0; pointer-events:none; }
+  .sec.instant .cover { transition:none; }
+
+  /* ---------- buttons ---------- */
+  button, .btn {
+    display:block; width:100%; margin:14px 0 0; padding:13px 14px; font:inherit; font-size:1.2rem; font-weight:600;
+    border:none; border-radius:12px; cursor:pointer; text-align:center; text-decoration:none;
+    box-shadow:0 4px 0 rgba(0,0,0,.25), 0 8px 16px rgba(0,0,0,.2); transition:transform .1s, box-shadow .1s;
+  }
+  button:active, .btn:active { transform:translateY(3px); box-shadow:0 1px 0 rgba(0,0,0,.25); }
+  button:disabled { opacity:.5; cursor:default; transform:none; }
+  .primary { background:var(--accent); color:#fff; }
+  .wa { background:var(--ok); color:#fff; }
+  .ghost { background:#fff8e7; color:#5a4630; }
+
+  /* ---------- lobby sticky notes ---------- */
+  .stickies { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin:8px 0 4px; }
+  .sticky { min-width:92px; padding:14px 10px 12px; background:#ffe873; text-align:center; font-weight:600;
+            box-shadow:0 6px 10px rgba(0,0,0,.3); position:relative; font-size:1.05rem; }
+  .sticky:nth-child(3n+1) { transform:rotate(-3deg); background:#ffe873; }
+  .sticky:nth-child(3n+2) { transform:rotate(2deg);  background:#ffc6d9; }
+  .sticky:nth-child(3n)   { transform:rotate(-1deg); background:#c6f1ff; }
+  .sticky small { display:block; font-size:.7rem; color:#7a6a3a; font-weight:400; }
+  .sticky .x { position:absolute; top:-8px; left:-8px; width:24px; height:24px; padding:0; margin:0; border-radius:50%;
+               background:#fff; color:#c33; font-size:.8rem; line-height:24px; box-shadow:0 2px 4px rgba(0,0,0,.3); }
+  .code { font-family:var(--title); font-size:3.2rem; letter-spacing:8px; text-align:center; color:#fff8e7;
+          text-shadow:0 3px 10px rgba(0,0,0,.4); margin:0; line-height:1; direction:ltr; }
+
+  .center { text-align:center; }
+  .muted { color:#8a8471; font-size:.9rem; }
+  .light { color:#f5e6cc; }
+  .pen { display:inline-block; animation:wiggle 1.2s infinite ease-in-out; }
+  @keyframes wiggle { 0%,100% { transform:rotate(-8deg) } 50% { transform:rotate(10deg) translateY(-2px) } }
+  .status { text-align:center; font-size:.8rem; color:#e9d6b4; margin-top:22px; font-family:system-ui, sans-serif; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#999; margin-inline-end:5px; }
+  .dot.on { background:var(--ok); }
+  .toast { color:#c9ffd9; text-align:center; height:18px; font-size:.9rem; margin-top:6px; }
+  .progress { display:flex; gap:7px; justify-content:center; margin:2px 0 6px; }
+  .progress span { width:30px; height:6px; border-radius:3px; background:rgba(255,255,255,.25); }
+  .progress span.on { background:#ffd36b; }
+  .waitlist { line-height:34px; font-size:1.2rem; }
+  .waitlist .done { text-decoration:line-through; color:#a8a08a; }
+</style>
+</head>
+<body>
+<div class="wrap"><div id="app"></div><div class="status" id="status"></div></div>
+
+<script>
+// ================= config =================
+const FIELDS = [
+  { q:"מי?",     hint:"שם של מישהו – מפורסם, חבר, מישהו מהמשפחה", ph:"למשל: ביבי" },
+  { q:"עם מי?",  hint:"עוד שם של מישהו",                            ph:"למשל: הגננת של הבן שלי" },
+  { q:"איפה?",   hint:"מקום – כמה שיותר מוזר",                       ph:"למשל: בתוך מקרר בשופרסל" },
+  { q:"מה עשו?", hint:"מה הם עשו שם? תן לדמיון לעבוד",               ph:"למשל: רקדו טנגו" },
+];
+const INKS = ["#1d4ed8","#c0262d","#15803d","#7c3aed","#b45309","#0e7490","#be185d","#334155","#4d7c0f","#9333ea"];
+const qs = new URLSearchParams(location.search);
+const BROKERS = qs.get("broker") ? [qs.get("broker")] : ["wss://broker.hivemq.com:8884/mqtt", "wss://broker.emqx.io:8084/mqtt"];
+const NS = "miimmi-he/v2/";
+
+// ================= helpers =================
+const $ = id => document.getElementById(id);
+const app = $("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rnd = (n, abc="ABCDEFGHJKLMNPQRSTUVWXYZ23456789") => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join("");
+const ls = { get:k=>{ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+             set:(k,v)=>{ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+const myId = ls.get("mim_id") || (() => { const v = rnd(12); ls.set("mim_id", v); return v; })();
+let myName = ls.get("mim_name") || "";
+const baseUrl = () => location.href.split("#")[0];
+const roomLink = () => `${baseUrl()}#r=${room}&b=${brokerIdx}`;
+const ink = c => INKS[(c ?? 0) % INKS.length];
+const progress = n => `<div class="progress">${FIELDS.map((_,i)=>`<span class="${i<n?"on":""}"></span>`).join("")}</div>`;
+const foldStrip = (w, extra="") => `<div class="fold ${extra}"><span class="who" style="color:${ink(w.c)}">✍️ ${esc(w.by)}</span><span class="lock">מקופל 🔒</span></div>`;
+
+// ================= state =================
+let client = null, room = null, brokerIdx = 0, connected = false;
+let host = null;          // host-only full state
+let pub = null;           // shared public state
+let lastKey = "", animatedReveal = 0;
+
+function setStatus() {
+  $("status").innerHTML = room ? `<span class="dot ${connected ? "on" : ""}"></span>${connected ? "מחובר" : "מתחבר..."} · חדר ${esc(room)}` : "";
+}
+
+// ================= networking =================
+function connect(onReady) {
+  client = mqtt.connect(BROKERS[brokerIdx], { clientId:"mim_" + rnd(10), clean:true, connectTimeout:8000, reconnectPeriod:2000 });
+  client.on("connect", () => {
+    connected = true; setStatus();
+    client.subscribe(NS + room + "/state", { qos:1 });
+    if (host) client.subscribe(NS + room + "/in", { qos:1 });
+    if (onReady) { const f = onReady; onReady = null; f(); }
+    if (host) publishState();
+    else if (myName && pub && pub.players.some(p => p.id === myId)) send({ t:"join", id:myId, name:myName });
+  });
+  client.on("offline", () => { connected = false; setStatus(); });
+  client.on("message", (topic, buf) => {
+    let m; try { m = JSON.parse(buf.toString()); } catch { return; }
+    if (topic.endsWith("/state")) { if (!host || m.hostId === myId) { pub = m; render(); } }
+    else if (topic.endsWith("/in") && host) onHostMsg(m);
+  });
+}
+const send = m => client && client.publish(NS + room + "/in", JSON.stringify(m), { qos:1 });
+
+// ================= host logic =================
+function publishState() {
+  const s = { phase:host.phase, players:host.players, round:host.round, answered:Object.keys(host.answered),
+              hostId:myId, revealed:host.revealed, ts:Date.now() };
+  if (host.phase === "play")   s.writers = host.papers.map(p => p.map(x => ({ by:x.by, c:x.c })));
+  if (host.phase === "reveal") s.papers  = host.papers;
+  ls.set("mim_host_" + room, host);
+  client.publish(NS + room + "/state", JSON.stringify(s), { qos:1, retain:true });
+}
+function onHostMsg(m) {
+  if (m.t === "join" && typeof m.id === "string" && typeof m.name === "string") {
+    const name = m.name.trim().slice(0, 20); if (!name) return;
+    const p = host.players.find(p => p.id === m.id);
+    if (p) p.name = name;
+    else if (host.phase === "lobby" && !host.kicked.includes(m.id) && host.players.length < 12)
+      host.players.push({ id:m.id, name, c:host.nextColor++ });
+    publishState();
+  } else if (m.t === "ans" && host.phase === "play" && m.round === host.round && typeof m.text === "string") {
+    const i = host.players.findIndex(p => p.id === m.id);
+    if (i < 0 || host.answered[m.id]) return;
+    put(i, m.text.trim().slice(0, 120) || "???");
+    advanceIfDone();
+  }
+}
+function put(i, text) {
+  const N = host.players.length, p = host.players[i];
+  host.papers[(i + host.round) % N][host.round] = { text, by:p.name, c:p.c };
+  host.answered[p.id] = true;
+}
+function advanceIfDone() {
+  if (Object.keys(host.answered).length >= host.players.length) {
+    host.round++; host.answered = {};
+    if (host.round >= FIELDS.length) { host.phase = "reveal"; host.revealed = 0; }
+  }
+  publishState();
+}
+function hostStart() { Object.assign(host, { phase:"play", round:0, answered:{}, revealed:0, papers:host.players.map(() => []) }); publishState(); }
+function hostSkip()  { host.players.forEach((p, i) => { if (!host.answered[p.id]) put(i, "???"); }); advanceIfDone(); }
+function hostKick(id){ host.players = host.players.filter(p => p.id !== id); host.kicked.push(id); publishState(); }
+function hostNext()  { host.revealed = Math.min(host.revealed + 1, host.papers.length); publishState(); }
+function hostAgain() { Object.assign(host, { phase:"lobby", round:0, answered:{}, papers:[], revealed:0 }); publishState(); }
+
+// ================= screens =================
+function nameNote(title, btn, onGo) {
+  app.innerHTML = `
+    <h1>מי, עם מי, איפה<br>ומה עשו?</h1>
+    <p class="sub">${title}</p>
+    <div class="note">
+      <label for="nm">איך קוראים לך?</label>
+      <input id="nm" maxlength="20" value="${esc(myName)}" placeholder="השם שלך" autocomplete="off">
+    </div>
+    <button class="primary" id="go">${btn}</button>`;
+  const go = () => { const n = $("nm").value.trim(); if (!n) return $("nm").focus(); myName = n; ls.set("mim_name", n); onGo(n); };
+  $("go").onclick = go; $("nm").onkeydown = e => e.key === "Enter" && go();
+}
+
+function home() {
+  room = null; setStatus();
+  nameNote("משחק הפתק המקופל – אונליין עם חברים 📝", "צור חדר חדש 🚪", n => {
+    room = rnd(5);
+    host = { phase:"lobby", players:[{ id:myId, name:n, c:0 }], nextColor:1, round:0, answered:{}, papers:[], kicked:[], revealed:0 };
+    tryBroker(0);
+  });
+}
+
+function tryBroker(i) {
+  brokerIdx = i; loading("פותח חדר..."); setStatus();
+  let done = false;
+  connect(() => { done = true; history.replaceState(null, "", "#r=" + room + "&b=" + brokerIdx); });
+  setTimeout(() => {
+    if (done) return;
+    client.end(true);
+    if (i + 1 < BROKERS.length) tryBroker(i + 1);
+    else msg("אופס 😕", "לא הצלחתי להתחבר לשרת המשחק. בדוק את החיבור לאינטרנט ונסה שוב.", true);
+  }, 9000);
+}
+
+function loading(t) { app.innerHTML = `<h1>${esc(t)}</h1><p class="center light" style="font-size:2rem"><span class="pen">✏️</span></p>`; }
+function msg(title, body, retry) {
+  app.innerHTML = `<h1>${title}</h1><div class="note"><p style="line-height:34px;margin:0">${body}</p></div>
+    ${retry ? `<button class="primary" onclick="location.reload()">נסה שוב</button>` : ""}`;
+}
+
+function render() {
+  if (!pub) return;
+  const me = pub.players.find(p => p.id === myId);
+  const writing = pub.phase === "play" && me && !pub.answered.includes(myId);
+  const key = [pub.phase, pub.round, !!me, writing, pub.revealed].join("|");
+  if (writing && key === lastKey) return;       // don't wipe what's being typed
+  lastKey = key;
+
+  if (!me && pub.phase === "lobby") return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { send({ t:"join", id:myId, name:n }); loading("מצטרף..."); });
+  if (!me) return msg("המשחק כבר התחיל ⏳", "חכה לסבב הבא – ברגע שמנהל החדר יפתח סבב חדש, תוכל להצטרף.");
+  if (pub.phase === "lobby")  return lobby();
+  if (pub.phase === "play")   return writing ? writeScreen(me) : waiting();
+  if (pub.phase === "reveal") return reveal();
+}
+
+function lobby() {
+  const isHost = !!host, link = roomLink();
+  const wa = "https://wa.me/?text=" + encodeURIComponent(`בוא לשחק "מי, עם מי, איפה ומה עשו" 📝\n${link}`);
+  app.innerHTML = `
+    <h1>חדר המתנה</h1>
+    <p class="code">${esc(room)}</p>
+    <p class="sub">${pub.players.length} ${pub.players.length === 1 ? "שחקן" : "שחקנים"} בחדר</p>
+    <div class="stickies">${pub.players.map(p => `
+      <div class="sticky" style="color:${ink(p.c)}">
+        ${isHost && p.id !== myId ? `<button class="x" data-kick="${esc(p.id)}" title="הוצא">✕</button>` : ""}
+        ${esc(p.name)}<small>${p.id === pub.hostId ? "מנהל החדר 👑" : p.id === myId ? "זה אני" : "&nbsp;"}</small>
+      </div>`).join("")}</div>
+    ${isHost ? `
+      <a class="btn wa" href="${wa}" target="_blank" rel="noopener">הזמן חברים בוואטסאפ 💬</a>
+      <button class="ghost" id="copy">העתק קישור 🔗</button><div class="toast" id="toast"></div>
+      <button class="primary" id="start" ${pub.players.length < 2 ? "disabled" : ""}>כולם כאן – מתחילים! ▶</button>
+      ${pub.players.length < 2 ? `<p class="center light">צריך לפחות 2 שחקנים</p>` : ""}`
+    : `<div class="note tilt-r"><p class="center" style="margin:0;line-height:34px">מחכים שמנהל החדר יתחיל... <span class="pen">⏳</span></p></div>`}`;
+  if (isHost) {
+    $("start").onclick = hostStart;
+    $("copy").onclick = async () => { try { await navigator.clipboard.writeText(link); $("toast").textContent = "הקישור הועתק ✓"; } catch { prompt("העתק את הקישור:", link); } };
+    app.querySelectorAll("[data-kick]").forEach(b => b.onclick = () => { if (confirm("להוציא את השחקן מהחדר?")) hostKick(b.dataset.kick); });
+  }
+}
+
+function writeScreen(me) {
+  const r = pub.round, f = FIELDS[r], N = pub.players.length;
+  const myIdx = pub.players.findIndex(p => p.id === myId);
+  const paper = (myIdx + r) % N;
+  const writers = (pub.writers && pub.writers[paper] || []).slice(0, r);
+  app.innerHTML = `
+    <h1>תורך לכתוב</h1>
+    ${progress(r)}
+    <div class="note flush">
+      <span class="num">פתק #${paper + 1}</span>
+      ${writers.map(w => foldStrip(w)).join("")}
+      <div class="inner">
+        <label for="ans">${f.q}</label>
+        <div class="hint">${f.hint}</div>
+        <input id="ans" maxlength="120" placeholder="${esc(f.ph)}" autocomplete="off" style="color:${ink(me.c)}">
+      </div>
+    </div>
+    <button class="primary" id="go">${r < FIELDS.length - 1 ? "קפל והעבר ➜" : "קפל וסיים ✓"}</button>`;
+  const inp = $("ans"); inp.focus();
+  const go = () => {
+    const v = inp.value.trim(); if (!v) return inp.focus();
+    send({ t:"ans", id:myId, round:r, text:v });
+    $("go").disabled = true; $("go").textContent = "מקפל...";
+    setTimeout(() => { const b = $("go"); if (b) { b.disabled = false; b.textContent = "נסה שוב ➜"; } }, 7000);
+  };
+  $("go").onclick = go; inp.onkeydown = e => e.key === "Enter" && go();
+}
+
+function waiting() {
+  const isHost = !!host;
+  app.innerHTML = `
+    <h1>הפתק קופל ✓</h1>
+    ${progress(pub.round + 1)}
+    <div class="note">
+      <div class="q">מחכים ל...</div>
+      <div class="waitlist">${pub.players.map(p => `<div class="${pub.answered.includes(p.id) ? "done" : ""}" style="color:${pub.answered.includes(p.id) ? "" : ink(p.c)}">${pub.answered.includes(p.id) ? "✓" : "✏️"} ${esc(p.name)}</div>`).join("")}</div>
+    </div>
+    ${isHost ? `<button class="ghost" id="skip">אל תחכה להם – המשך ⏭</button>` : ""}`;
+  if (isHost) $("skip").onclick = () => { if (confirm("להמשיך בלי מי שלא כתב? במקומו ייכתב ???")) hostSkip(); };
+}
+
+function paperHtml(p, idx, state) {   // state: "closed" | "anim" | "open"
+  return `<div class="note flush ${idx % 2 ? "tilt-r" : ""}" data-paper="${idx}">
+    <span class="num">פתק #${idx + 1}</span>
+    ${FIELDS.map((f, i) => { const x = p[i] || { text:"???", by:"?", c:7 };
+      return `<div class="sec ${state === "open" ? "open instant" : ""}">
+        <div class="cover">${foldStrip(x)}</div>
+        <div class="txt" style="color:${ink(x.c)}"><span class="lbl">${f.q} · <span class="by">${esc(x.by)}</span></span>${i === 1 ? "עם " : ""}${esc(x.text)}</div>
+      </div>`; }).join("")}
+  </div>`;
+}
+
+function reveal() {
+  const isHost = !!host, papers = pub.papers || [], n = pub.revealed || 0, all = n >= papers.length;
+  const shown = papers.slice(0, Math.max(n, 1));
+  app.innerHTML = `
+    <h1>${all ? "כל הפתקים נפתחו! 🎉" : n === 0 ? "כל הפתקים מוכנים!" : `פתק ${n} מתוך ${papers.length}`}</h1>
+    ${progress(FIELDS.length)}
+    ${shown.map((p, i) => paperHtml(p, i, i < n - 1 || (i === n - 1 && animatedReveal >= n) ? "open" : i === n - 1 ? "anim" : "closed")).reverse().join("")}
+    ${isHost && !all ? `<button class="primary" id="next">${n === 0 ? "פתח את הפתק הראשון 👀" : "פתח את הפתק הבא 👀"}</button>` : ""}
+    ${!isHost && !all ? `<p class="center light">מנהל החדר פותח את הפתקים... 👀</p>` : ""}
+    ${all ? `<a class="btn wa" id="share" target="_blank" rel="noopener">שתף בוואטסאפ 💬</a>` : ""}
+    ${all && isHost ? `<button class="primary" id="again">סבב נוסף 🔄</button>` : ""}
+    ${all && !isHost ? `<p class="center light">מנהל החדר יכול לפתוח סבב נוסף</p>` : ""}`;
+  // unfold newest paper, fold by fold
+  const fresh = app.querySelector(`[data-paper="${n - 1}"]`);
+  if (fresh && animatedReveal < n) {
+    animatedReveal = n;
+    fresh.scrollIntoView({ behavior:"smooth", block:"center" });
+    fresh.querySelectorAll(".sec").forEach((s, i) => setTimeout(() => s.classList.add("open"), 500 + i * 900));
+  }
+  if (isHost && !all) $("next").onclick = hostNext;
+  if (all) {
+    const text = "📝 מי, עם מי, איפה ומה עשו?\n\n" +
+      papers.map(p => { const t = FIELDS.map((_, i) => (p[i] || {}).text || "???"); return `• ${t[0]} עם ${t[1]}, ${t[2]} – ${t[3]}`; }).join("\n") +
+      `\n\nבואו לשחק: ${baseUrl()}`;
+    $("share").href = "https://wa.me/?text=" + encodeURIComponent(text);
+    if (isHost) $("again").onclick = () => { animatedReveal = 0; hostAgain(); };
+  }
+}
+
+// ================= boot =================
+(function boot() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const r = (p.get("r") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  if (!r) return home();
+  if (typeof mqtt === "undefined") return msg("אופס 😕", "לא הצלחתי לטעון את המשחק.", true);
+  room = r; brokerIdx = Math.min(+p.get("b") || 0, BROKERS.length - 1);
+  host = ls.get("mim_host_" + room);              // returning host after refresh
+  if (host && host.phase === "reveal") animatedReveal = host.revealed;
+  loading("מתחבר לחדר..."); setStatus();
+  connect();
+  setTimeout(() => { if (!pub) msg("החדר לא נמצא 🤔", "אולי מנהל החדר עוד לא פתח אותו, או שהקישור שגוי.", true); }, 10000);
+})();
+window.addEventListener("hashchange", () => location.reload());
+</script>
+</body>
+</html>
