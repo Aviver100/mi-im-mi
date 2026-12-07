@@ -270,7 +270,7 @@ function nameNote(title, btn, onGo) {
     </div>
     <button class="primary" id="go">${btn}</button>`;
   const go = () => { const n = $("nm").value.trim(); if (!n) return $("nm").focus(); myName = n; ls.set("mim_name", n); onGo(n); };
-  $("go").onclick = go; $("nm").onkeydown = e => e.key === "Enter" && go();
+  $("go").onclick = go; $("nm").addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 }
 
 function home() {
@@ -372,7 +372,7 @@ function writeScreen(me) {
     $("go").disabled = true; $("go").textContent = "מקפל...";
     setTimeout(() => { const b = $("go"); if (b) { b.disabled = false; b.textContent = "נסה שוב ➜"; } }, 7000);
   };
-  $("go").onclick = go; inp.onkeydown = e => e.key === "Enter" && go();
+  $("go").onclick = go; inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 }
 
 function waiting() {
