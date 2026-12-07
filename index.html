@@ -148,7 +148,7 @@ const BROKERS = qs.get("broker") ? [{ id:"t", url:qs.get("broker") }] : [
   { id:"h", url:"wss://broker.hivemq.com:8884/mqtt" },
   { id:"e", url:"wss://broker.emqx.io:8084/mqtt" },
 ];
-const NS = "miimmi-he/v2/";
+const NS = "miimmi-he/v3/";
 
 // ================= helpers =================
 const $ = id => document.getElementById(id);
@@ -211,11 +211,14 @@ function leaveRoom() {
 }
 
 // ================= host logic =================
+// One note per round. It travels player to player; only the current writer can write.
+// Round r is started by active player r % N; each next step goes to the next player.
+const activeOf = h => h.players.filter(p => !p.left);
+function writerOf(h) { const a = activeOf(h); return a.length ? a[(h.round + h.step) % a.length] : null; }
 function publishState() {
-  const s = { phase:host.phase, players:host.players, round:host.round, answered:Object.keys(host.answered),
-              hostId:myId, revealed:host.revealed, ts:Date.now() };
-  if (host.phase === "play")   s.writers = host.papers.map(p => p.map(x => ({ by:x.by, c:x.c })));
-  if (host.phase === "reveal") s.papers  = host.papers;
+  const w = host.phase === "play" ? writerOf(host) : null;
+  const s = { phase:host.phase, players:host.players, round:host.round, step:host.step, writerId:w && w.id,
+              folds:(host.cur || []).map(x => ({ by:x.by, c:x.c })), papers:host.papers, hostId:myId, ts:Date.now() };
   ss.set("mim_host_" + room, host);
   client.publish(NS + room + "/state", JSON.stringify(s), { qos:1, retain:true });
 }
@@ -223,41 +226,29 @@ function onHostMsg(m) {
   if (m.t === "join" && typeof m.id === "string" && typeof m.name === "string") {
     const name = m.name.trim().slice(0, 20); if (!name) return;
     const p = host.players.find(p => p.id === m.id);
-    if (p) p.name = name;
-    else if (host.phase === "lobby" && !host.kicked.includes(m.id) && host.players.length < 12)
-      host.players.push({ id:m.id, name, c:host.nextColor++ });
+    if (p) { p.name = name; p.left = false; }
+    else if (!host.kicked.includes(m.id) && host.players.length < 12) host.players.push({ id:m.id, name, c:host.nextColor++ });
     publishState();
   } else if (m.t === "leave" && typeof m.id === "string") {
     if (host.phase === "lobby") host.players = host.players.filter(p => p.id !== m.id);
-    else { const p = host.players.find(p => p.id === m.id); if (p) p.left = true;
-           if (host.phase === "play") { fillLeft(); return advanceIfDone(); } }
+    else { const p = host.players.find(p => p.id === m.id); if (p) p.left = true; }
+    if (activeOf(host).length < 2 && host.phase !== "lobby") host.phase = "lobby";
     publishState();
-  } else if (m.t === "ans" && host.phase === "play" && m.round === host.round && typeof m.text === "string") {
-    const i = host.players.findIndex(p => p.id === m.id);
-    if (i < 0 || host.answered[m.id]) return;
-    put(i, m.text.trim().slice(0, 120) || "???");
-    advanceIfDone();
+  } else if (m.t === "ans" && host.phase === "play" && m.round === host.round && m.step === host.step && typeof m.text === "string") {
+    const w = writerOf(host); if (!w || w.id !== m.id) return;
+    write(w, m.text.trim().slice(0, 120) || "???");
   }
 }
-function put(i, text) {
-  const N = host.players.length, p = host.players[i];
-  host.papers[(i + host.round) % N][host.round] = { text, by:p.name, c:p.c };
-  host.answered[p.id] = true;
-}
-function fillLeft() { host.players.forEach((p, i) => { if (p.left && !host.answered[p.id]) put(i, "???"); }); }
-function advanceIfDone() {
-  while (host.phase === "play" && Object.keys(host.answered).length >= host.players.length) {
-    host.round++; host.answered = {};
-    if (host.round >= FIELDS.length) { host.phase = "reveal"; host.revealed = 0; }
-    else fillLeft();
-  }
+function write(w, text) {
+  host.cur.push({ text, by:w.name, c:w.c });
+  host.step++;
+  if (host.step >= FIELDS.length) { host.papers.push({ n:host.round + 1, parts:host.cur }); host.cur = []; host.phase = "reveal"; }
   publishState();
 }
-function hostStart() { Object.assign(host, { phase:"play", round:0, answered:{}, revealed:0, papers:host.players.map(() => []) }); publishState(); }
-function hostSkip()  { host.players.forEach((p, i) => { if (!host.answered[p.id]) put(i, "???"); }); advanceIfDone(); }
+function hostStart() { Object.assign(host, { phase:"play", round:0, step:0, cur:[], papers:[] }); publishState(); }
+function hostNext()  { host.round++; host.step = 0; host.cur = []; host.phase = "play"; publishState(); }
+function hostSkip()  { const w = writerOf(host); if (w) write(w, "???"); }
 function hostKick(id){ host.players = host.players.filter(p => p.id !== id); host.kicked.push(id); publishState(); }
-function hostNext()  { host.revealed = Math.min(host.revealed + 1, host.papers.length); publishState(); }
-function hostAgain() { host.players = host.players.filter(p => !p.left); Object.assign(host, { phase:"lobby", round:0, answered:{}, papers:[], revealed:0 }); publishState(); }
 
 // ================= screens =================
 function nameNote(title, btn, onGo) {
@@ -277,7 +268,7 @@ function home() {
   room = null; setStatus();
   nameNote("משחק הפתק המקופל – אונליין עם חברים 📝", "צור חדר חדש 🚪", n => {
     room = rnd(5);
-    host = { phase:"lobby", players:[{ id:myId, name:n, c:0 }], nextColor:1, round:0, answered:{}, papers:[], kicked:[], revealed:0 };
+    host = { phase:"lobby", players:[{ id:myId, name:n, c:0 }], nextColor:1, round:0, step:0, cur:[], papers:[], kicked:[] };
     tryBroker(0);
   });
 }
@@ -306,30 +297,31 @@ function render() {
   if (!pub) return;
   if (pub.phase === "closed") return msg("החדר נסגר 🚪", "מנהל החדר סגר את החדר.", false, true);
   const me = pub.players.find(p => p.id === myId && !p.left);
-  const writing = pub.phase === "play" && me && !pub.answered.includes(myId);
-  const joining = !me && pub.phase === "lobby";
-  const key = [pub.phase, pub.round, !!me, writing, joining, pub.revealed].join("|");
+  const writing = pub.phase === "play" && me && pub.writerId === myId;
+  const joining = !me;
+  const key = [pub.phase, pub.round, pub.step, !!me, writing, joining, pub.papers.length].join("|");
   if ((writing || joining) && key === lastKey) return;   // don't wipe what's being typed
   lastKey = key;
-  renderScreen(me, writing);
-  if (me || host) app.insertAdjacentHTML("beforeend", `<button class="ghost exit" id="exit">${host ? "סגור את החדר ✕" : "יציאה מהחדר ↩"}</button>`), $("exit").onclick = leaveRoom;
+  if (joining) return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { send({ t:"join", id:myId, name:n }); loading("מצטרף..."); });
+  if (pub.phase === "lobby")  lobby();
+  else if (pub.phase === "play") writing ? writeScreen(me) : waiting();
+  else if (pub.phase === "reveal") reveal();
+  app.insertAdjacentHTML("beforeend", `<button class="ghost exit" id="exit">${host ? "סגור את החדר ✕" : "יציאה מהחדר ↩"}</button>`);
+  $("exit").onclick = leaveRoom;
 }
-function renderScreen(me, writing) {
-  if (!me && pub.phase === "lobby") return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { send({ t:"join", id:myId, name:n }); loading("מצטרף..."); });
-  if (!me) return msg("המשחק כבר התחיל ⏳", "חכה לסבב הבא – ברגע שמנהל החדר יפתח סבב חדש, תוכל להצטרף.");
-  if (pub.phase === "lobby")  return lobby();
-  if (pub.phase === "play")   return writing ? writeScreen(me) : waiting();
-  if (pub.phase === "reveal") return reveal();
-}
+
+const active = () => pub.players.filter(p => !p.left);
+const turnOrder = () => { const a = active(); return FIELDS.map((f, s) => a[(pub.round + s) % a.length]); };
 
 function lobby() {
   const isHost = !!host, link = roomLink();
   const wa = "https://wa.me/?text=" + encodeURIComponent(`בוא לשחק "מי, עם מי, איפה ומה עשו" 📝\n${link}`);
+  const ps = active();
   app.innerHTML = `
     <h1>חדר המתנה</h1>
     <p class="code">${esc(room)}</p>
-    <p class="sub">${pub.players.length} ${pub.players.length === 1 ? "שחקן" : "שחקנים"} בחדר</p>
-    <div class="stickies">${pub.players.map(p => `
+    <p class="sub">${ps.length} ${ps.length === 1 ? "שחקן" : "שחקנים"} בחדר</p>
+    <div class="stickies">${ps.map(p => `
       <div class="sticky" style="color:${ink(p.c)}">
         ${isHost && p.id !== myId ? `<button class="x" data-kick="${esc(p.id)}" title="הוצא">✕</button>` : ""}
         ${esc(p.name)}<small>${p.id === pub.hostId ? "מנהל החדר 👑" : p.id === myId ? "זה אני" : "&nbsp;"}</small>
@@ -337,8 +329,8 @@ function lobby() {
     ${isHost ? `
       <a class="btn wa" href="${wa}" target="_blank" rel="noopener">הזמן חברים בוואטסאפ 💬</a>
       <button class="ghost" id="copy">העתק קישור 🔗</button><div class="toast" id="toast"></div>
-      <button class="primary" id="start" ${pub.players.length < 2 ? "disabled" : ""}>כולם כאן – מתחילים! ▶</button>
-      ${pub.players.length < 2 ? `<p class="center light">צריך לפחות 2 שחקנים</p>` : ""}`
+      <button class="primary" id="start" ${ps.length < 2 ? "disabled" : ""}>כולם כאן – מתחילים! ▶</button>
+      ${ps.length < 2 ? `<p class="center light">צריך לפחות 2 שחקנים</p>` : ""}`
     : `<div class="note tilt-r"><p class="center" style="margin:0;line-height:34px">מחכים שמנהל החדר יתחיל... <span class="pen">⏳</span></p></div>`}`;
   if (isHost) {
     $("start").onclick = hostStart;
@@ -347,28 +339,34 @@ function lobby() {
   }
 }
 
+function turnList() {
+  const order = turnOrder();
+  return `<div class="waitlist">${FIELDS.map((f, s) => { const p = order[s];
+    const st = s < pub.step ? "done" : s === pub.step ? "now" : "";
+    return `<div class="${st === "done" ? "done" : ""}" style="${st === "now" ? `color:${ink(p.c)};font-weight:600` : ""}">${st === "done" ? "✓" : st === "now" ? "✏️" : "⏳"} ${esc(p.name)} <span class="muted">· ${f.q}</span></div>`; }).join("")}</div>`;
+}
+
 function writeScreen(me) {
-  const r = pub.round, f = FIELDS[r], N = pub.players.length;
-  const myIdx = pub.players.findIndex(p => p.id === myId);
-  const paper = (myIdx + r) % N;
-  const writers = (pub.writers && pub.writers[paper] || []).slice(0, r);
+  const r = pub.round, s = pub.step, f = FIELDS[s];
+  const next = s < FIELDS.length - 1 ? turnOrder()[s + 1] : null;
   app.innerHTML = `
-    <h1>תורך לכתוב</h1>
-    ${progress(r)}
+    <h1>תורך לכתוב!</h1>
+    <p class="sub">סבב ${r + 1}</p>
+    ${progress(s)}
     <div class="note flush">
-      <span class="num">פתק #${paper + 1}</span>
-      ${writers.map(w => foldStrip(w)).join("")}
+      <span class="num">פתק #${r + 1}</span>
+      ${(pub.folds || []).map(w => foldStrip(w)).join("")}
       <div class="inner">
         <label for="ans">${f.q}</label>
         <div class="hint">${f.hint}</div>
         <input id="ans" maxlength="120" placeholder="${esc(f.ph)}" autocomplete="off" style="color:${ink(me.c)}">
       </div>
     </div>
-    <button class="primary" id="go">${r < FIELDS.length - 1 ? "קפל והעבר ➜" : "קפל וסיים ✓"}</button>`;
+    <button class="primary" id="go">${next ? `קפל והעבר ל${esc(next.name)} ➜` : "קפל ופתח את הפתק 🎉"}</button>`;
   const inp = $("ans"); inp.focus();
   const go = () => {
     const v = inp.value.trim(); if (!v) return inp.focus();
-    send({ t:"ans", id:myId, round:r, text:v });
+    send({ t:"ans", id:myId, round:r, step:s, text:v });
     $("go").disabled = true; $("go").textContent = "מקפל...";
     setTimeout(() => { const b = $("go"); if (b) { b.disabled = false; b.textContent = "נסה שוב ➜"; } }, 7000);
   };
@@ -376,23 +374,29 @@ function writeScreen(me) {
 }
 
 function waiting() {
-  const isHost = !!host;
+  const w = pub.players.find(p => p.id === pub.writerId) || { name:"?", c:7 };
   app.innerHTML = `
-    <h1>הפתק קופל ✓</h1>
-    ${progress(pub.round + 1)}
-    <div class="note">
-      <div class="q">מחכים ל...</div>
-      <div class="waitlist">${pub.players.filter(p => !p.left).map(p => `<div class="${pub.answered.includes(p.id) ? "done" : ""}" style="color:${pub.answered.includes(p.id) ? "" : ink(p.c)}">${pub.answered.includes(p.id) ? "✓" : "✏️"} ${esc(p.name)}</div>`).join("")}</div>
+    <h1>${esc(w.name)} כותב/ת...</h1>
+    <p class="sub">סבב ${pub.round + 1}</p>
+    ${progress(pub.step)}
+    <div class="note flush">
+      <span class="num">פתק #${pub.round + 1}</span>
+      ${(pub.folds || []).map(x => foldStrip(x)).join("")}
+      <div class="inner center" style="line-height:34px">
+        <span class="pen" style="font-size:1.6rem">✏️</span><br>
+        <b style="color:${ink(w.c)}">${esc(w.name)}</b> כותב/ת עכשיו את "${FIELDS[pub.step].q}"
+      </div>
     </div>
-    ${isHost ? `<button class="ghost" id="skip">אל תחכה להם – המשך ⏭</button>` : ""}`;
-  if (isHost) $("skip").onclick = () => { if (confirm("להמשיך בלי מי שלא כתב? במקומו ייכתב ???")) hostSkip(); };
+    <div class="note tilt-r"><div class="q">סדר התורות בסבב:</div>${turnList()}</div>
+    ${host ? `<button class="ghost" id="skip">דלג על ${esc(w.name)} ⏭</button>` : ""}`;
+  if (host) $("skip").onclick = () => { if (confirm(`לדלג על ${w.name}? במקום מה שהיה כותב ייכתב ???`)) hostSkip(); };
 }
 
-function paperHtml(p, idx, state) {   // state: "closed" | "anim" | "open"
-  return `<div class="note flush ${idx % 2 ? "tilt-r" : ""}" data-paper="${idx}">
-    <span class="num">פתק #${idx + 1}</span>
-    ${FIELDS.map((f, i) => { const x = p[i] || { text:"???", by:"?", c:7 };
-      return `<div class="sec ${state === "open" ? "open instant" : ""}">
+function paperHtml(p, open, tilt) {
+  return `<div class="note flush ${tilt ? "tilt-r" : ""}" data-paper="${p.n}">
+    <span class="num">פתק #${p.n}</span>
+    ${FIELDS.map((f, i) => { const x = p.parts[i] || { text:"???", by:"?", c:7 };
+      return `<div class="sec ${open ? "open instant" : ""}">
         <div class="cover">${foldStrip(x)}</div>
         <div class="txt" style="color:${ink(x.c)}"><span class="lbl">${f.q} · <span class="by">${esc(x.by)}</span></span>${i === 1 ? "עם " : ""}${esc(x.text)}</div>
       </div>`; }).join("")}
@@ -400,32 +404,25 @@ function paperHtml(p, idx, state) {   // state: "closed" | "anim" | "open"
 }
 
 function reveal() {
-  const isHost = !!host, papers = pub.papers || [], n = pub.revealed || 0, all = n >= papers.length;
-  const shown = papers.slice(0, Math.max(n, 1));
+  const papers = pub.papers || [], n = papers.length;
+  const a = active(), nextStarter = a.length ? a[(pub.round + 1) % a.length] : null;
   app.innerHTML = `
-    <h1>${all ? "כל הפתקים נפתחו! 🎉" : n === 0 ? "כל הפתקים מוכנים!" : `פתק ${n} מתוך ${papers.length}`}</h1>
+    <h1>פותחים את פתק #${n}! 🎉</h1>
     ${progress(FIELDS.length)}
-    ${shown.map((p, i) => paperHtml(p, i, i < n - 1 || (i === n - 1 && animatedReveal >= n) ? "open" : i === n - 1 ? "anim" : "closed")).reverse().join("")}
-    ${isHost && !all ? `<button class="primary" id="next">${n === 0 ? "פתח את הפתק הראשון 👀" : "פתח את הפתק הבא 👀"}</button>` : ""}
-    ${!isHost && !all ? `<p class="center light">מנהל החדר פותח את הפתקים... 👀</p>` : ""}
-    ${all ? `<a class="btn wa" id="share" target="_blank" rel="noopener">שתף בוואטסאפ 💬</a>` : ""}
-    ${all && isHost ? `<button class="primary" id="again">סבב נוסף 🔄</button>` : ""}
-    ${all && !isHost ? `<p class="center light">מנהל החדר יכול לפתוח סבב נוסף</p>` : ""}`;
-  // unfold newest paper, fold by fold
-  const fresh = app.querySelector(`[data-paper="${n - 1}"]`);
+    ${papers.slice().reverse().map((p, i) => paperHtml(p, i > 0 || animatedReveal >= n, i % 2)).join("")}
+    ${host ? `<button class="primary" id="next">סבב הבא ▶ ${nextStarter ? `(${esc(nextStarter.name)} מתחיל/ה)` : ""}</button>`
+           : `<p class="center light">מחכים שמנהל החדר יתחיל את הסבב הבא${nextStarter ? ` – ${esc(nextStarter.name)} מתחיל/ה` : ""}</p>`}
+    <a class="btn wa" id="share" target="_blank" rel="noopener">שתף בוואטסאפ 💬</a>`;
+  const fresh = app.querySelector(`[data-paper="${n}"]`);
   if (fresh && animatedReveal < n) {
     animatedReveal = n;
-    fresh.scrollIntoView({ behavior:"smooth", block:"center" });
     fresh.querySelectorAll(".sec").forEach((s, i) => setTimeout(() => s.classList.add("open"), 500 + i * 900));
   }
-  if (isHost && !all) $("next").onclick = hostNext;
-  if (all) {
-    const text = "📝 מי, עם מי, איפה ומה עשו?\n\n" +
-      papers.map(p => { const t = FIELDS.map((_, i) => (p[i] || {}).text || "???"); return `• ${t[0]} עם ${t[1]}, ${t[2]} – ${t[3]}`; }).join("\n") +
-      `\n\nבואו לשחק: ${baseUrl()}`;
-    $("share").href = "https://wa.me/?text=" + encodeURIComponent(text);
-    if (isHost) $("again").onclick = () => { animatedReveal = 0; hostAgain(); };
-  }
+  const text = "📝 מי, עם מי, איפה ומה עשו?\n\n" +
+    papers.map(p => { const t = FIELDS.map((_, i) => (p.parts[i] || {}).text || "???"); return `• ${t[0]} עם ${t[1]}, ${t[2]} – ${t[3]}`; }).join("\n") +
+    `\n\nבואו לשחק: ${baseUrl()}`;
+  $("share").href = "https://wa.me/?text=" + encodeURIComponent(text);
+  if (host) $("next").onclick = hostNext;
 }
 
 // ================= boot =================
@@ -436,7 +433,7 @@ function reveal() {
   if (typeof mqtt === "undefined") return msg("אופס 😕", "לא הצלחתי לטעון את המשחק.", true);
   room = r; brokerIdx = Math.max(0, BROKERS.findIndex(x => x.id === p.get("b")));
   host = ss.get("mim_host_" + room);              // returning host after refresh
-  if (host && host.phase === "reveal") animatedReveal = host.revealed;
+  if (host && host.phase === "reveal") animatedReveal = host.papers.length;
   loading("מתחבר לחדר..."); setStatus();
   connect();
   setTimeout(() => { if (!pub) msg("החדר לא נמצא 🤔", "אולי מנהל החדר עוד לא פתח אותו, או שהקישור שגוי.", true); }, 10000);
