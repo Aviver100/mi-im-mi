@@ -181,7 +181,7 @@ function setStatus() {
 // ================= networking =================
 function connect(onReady) {
   const B = BROKERS[brokerIdx];
-  client = mqtt.connect(B.url, { username:B.username, password:B.password, clientId:"mim_" + rnd(10), clean:true, connectTimeout:8000, reconnectPeriod:2000 });
+  client = mqtt.connect(B.url, { username:B.username, password:B.password, clientId: host ? "mimh_" + room + "_" + myId : "mim_" + rnd(10), clean: !host, connectTimeout:8000, reconnectPeriod:2000 });
   client.on("connect", () => {
     connected = true; setStatus();
     client.subscribe(NS + room + "/state", { qos:1 });
@@ -191,12 +191,22 @@ function connect(onReady) {
     else if (myName && pub && pub.players.some(p => p.id === myId)) send({ t:"join", id:myId, name:myName });
   });
   client.on("offline", () => { connected = false; setStatus(); });
+  client.on("close", () => { connected = false; setStatus(); });
   client.on("message", (topic, buf) => {
     let m; try { m = JSON.parse(buf.toString()); } catch { return; }
     if (topic.endsWith("/state")) { if (!host || m.hostId === myId) { pub = m; render(); } }
     else if (topic.endsWith("/in") && host) onHostMsg(m);
   });
 }
+let retryTimer = null;
+function retryUntil(fn, done) {         // resend every 3s until the host's state shows it arrived
+  clearInterval(retryTimer); fn();
+  retryTimer = setInterval(() => { if (done()) clearInterval(retryTimer); else fn(); }, 3000);
+}
+// phones pause hidden pages: reconnect as soon as the page is visible again
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && client) { if (!client.connected) client.reconnect(); else if (host) publishState(); }
+});
 const send = m => client && client.publish(NS + room + "/in", JSON.stringify(m), { qos:1 });
 function goHome() { try { client && client.end(); } catch {} ss.del("mim_host_" + room); location.href = baseUrl(); }
 function leaveRoom() {
@@ -302,7 +312,8 @@ function render() {
   const key = [pub.phase, pub.round, pub.step, !!me, writing, joining, pub.papers.length].join("|");
   if ((writing || joining) && key === lastKey) return;   // don't wipe what's being typed
   lastKey = key;
-  if (joining) return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { send({ t:"join", id:myId, name:n }); loading("מצטרף..."); });
+  if (joining) return nameNote("הוזמנת לחדר משחק! 🎉", "הצטרף לחדר ✋", n => { retryUntil(() => send({ t:"join", id:myId, name:n }), () => pub && pub.players.some(p => p.id === myId && !p.left));
+    msg("מצטרף לחדר... ✋", "מחכים שהמסך של מנהל החדר יכניס אותך.<br><small class='muted'>אם זה לוקח זמן – בקש ממנהל החדר לחזור לדף המשחק (הדף שלו מנהל את החדר).</small>"); });
   if (pub.phase === "lobby")  lobby();
   else if (pub.phase === "play") writing ? writeScreen(me) : waiting();
   else if (pub.phase === "reveal") reveal();
@@ -329,6 +340,7 @@ function lobby() {
     ${isHost ? `
       <a class="btn wa" href="${wa}" target="_blank" rel="noopener">הזמן חברים בוואטסאפ 💬</a>
       <button class="ghost" id="copy">העתק קישור 🔗</button><div class="toast" id="toast"></div>
+      <p class="center light" style="font-size:.9rem">📌 אחרי ששלחת את ההזמנה – חזור לדף הזה ותשאיר אותו פתוח. הדף שלך מנהל את החדר.</p>
       <button class="primary" id="start" ${ps.length < 2 ? "disabled" : ""}>כולם כאן – מתחילים! ▶</button>
       ${ps.length < 2 ? `<p class="center light">צריך לפחות 2 שחקנים</p>` : ""}`
     : `<div class="note tilt-r"><p class="center" style="margin:0;line-height:34px">מחכים שמנהל החדר יתחיל... <span class="pen">⏳</span></p></div>`}`;
@@ -366,7 +378,7 @@ function writeScreen(me) {
   const inp = $("ans"); inp.focus();
   const go = () => {
     const v = inp.value.trim(); if (!v) return inp.focus();
-    send({ t:"ans", id:myId, round:r, step:s, text:v });
+    retryUntil(() => send({ t:"ans", id:myId, round:r, step:s, text:v }), () => pub && (pub.round !== r || pub.step !== s || pub.phase !== "play"));
     $("go").disabled = true; $("go").textContent = "מקפל...";
     setTimeout(() => { const b = $("go"); if (b) { b.disabled = false; b.textContent = "נסה שוב ➜"; } }, 7000);
   };
@@ -436,7 +448,10 @@ function reveal() {
   if (host && host.phase === "reveal") animatedReveal = host.papers.length;
   loading("מתחבר לחדר..."); setStatus();
   connect();
-  setTimeout(() => { if (!pub) msg("החדר לא נמצא 🤔", "אולי מנהל החדר עוד לא פתח אותו, או שהקישור שגוי.", true); }, 10000);
+  setTimeout(() => { if (pub) return;
+    if (!connected) msg("אין חיבור לשרת 📶", "לא הצלחתי להתחבר לשרת המשחק. בדוק את האינטרנט (או נסה רשת אחרת / בלי VPN) ונסה שוב.", true);
+    else msg("החדר לא נמצא 🤔", "אולי מנהל החדר סגר אותו, או שהקישור שגוי. בקש ממנו קישור חדש.", true);
+  }, 12000);
 })();
 window.addEventListener("hashchange", () => location.reload());
 </script>
