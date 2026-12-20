@@ -244,6 +244,9 @@ function onHostMsg(m) {
     else { const p = host.players.find(p => p.id === m.id); if (p) p.left = true; }
     if (activeOf(host).length < 2 && host.phase !== "lobby") host.phase = "lobby";
     publishState();
+  } else if (m.t === "next" && host.phase === "reveal" && m.round === host.round) {
+    const a = activeOf(host), starter = a[(host.round + 1) % a.length];
+    if (starter && starter.id === m.id) hostNext();
   } else if (m.t === "ans" && host.phase === "play" && m.round === host.round && m.step === host.step && typeof m.text === "string") {
     const w = writerOf(host); if (!w || w.id !== m.id) return;
     write(w, m.text.trim().slice(0, 120) || "???");
@@ -423,7 +426,8 @@ function reveal() {
     ${progress(FIELDS.length)}
     ${papers.slice().reverse().map((p, i) => paperHtml(p, i > 0 || animatedReveal >= n, i % 2)).join("")}
     ${host ? `<button class="primary" id="next">סבב הבא ▶ ${nextStarter ? `(${esc(nextStarter.name)} מתחיל/ה)` : ""}</button>`
-           : `<p class="center light">מחכים שמנהל החדר יתחיל את הסבב הבא${nextStarter ? ` – ${esc(nextStarter.name)} מתחיל/ה` : ""}</p>`}
+     : nextStarter && nextStarter.id === myId ? `<button class="primary" id="next">תורך להתחיל – לסבב הבא ▶</button>`
+     : `<p class="center light">הסבב הבא: ${nextStarter ? esc(nextStarter.name) : ""} מתחיל/ה – מחכים שילחץ/תלחץ "לסבב הבא"</p>`}
     <a class="btn wa" id="share" target="_blank" rel="noopener">שתף בוואטסאפ 💬</a>`;
   const fresh = app.querySelector(`[data-paper="${n}"]`);
   if (fresh && animatedReveal < n) {
@@ -434,7 +438,12 @@ function reveal() {
     papers.map(p => { const t = FIELDS.map((_, i) => (p.parts[i] || {}).text || "???"); return `• ${t[0]} עם ${t[1]}, ${t[2]} – ${t[3]}`; }).join("\n") +
     `\n\nבואו לשחק: ${baseUrl()}`;
   $("share").href = "https://wa.me/?text=" + encodeURIComponent(text);
+  const r0 = pub.round;
   if (host) $("next").onclick = hostNext;
+  else if ($("next")) $("next").onclick = () => {
+    $("next").disabled = true; $("next").textContent = "מתחיל...";
+    retryUntil(() => send({ t:"next", id:myId, round:r0 }), () => pub && (pub.round !== r0 || pub.phase !== "reveal"));
+  };
 }
 
 // ================= boot =================
